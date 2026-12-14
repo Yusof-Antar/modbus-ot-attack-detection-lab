@@ -2,5 +2,9 @@
 __pycache__/
 sensor/logs/*
 !sensor/logs/.gitkeep
+logs/*
+!logs/.gitkeep
+captures/phase
 *.log
+!captures/attack_run.log
 .env

@@ -19,7 +19,7 @@ a = ap.parse_args()
 def ts(e):  # "2026-12-14T12:00:00.123456+0000"
     return datetime.strptime(e["timestamp"], "%Y-%m-%dT%H:%M:%S.%f%z").timestamp()
 
-eve = [json.loads(l) for l in open(a.eve, encoding="utf-8") if l.strip()]
+eve = [json.loads(l.strip("\x00 \n")) for l in open(a.eve, encoding="utf-8", errors="replace") if l.strip("\x00 \n")]
 alerts = [e for e in eve if e.get("event_type") == "alert"]
 steps = [json.loads(l) for l in open(a.timeline, encoding="utf-8") if l.strip()]
 
@@ -33,7 +33,7 @@ print("| Attack | Detected | Alerts (rule: count) |\n|---|---|---|")
 for s in steps:
     c = per.get(s["attack"], Counter())
     rules = "<br>".join(f"{k}: {v}" for k, v in sorted(c.items())) or "-"
-    det = "yes" if c else ("n/a (restore)" if "restore" in s["attack"] else "**no**")
+    det = "yes" if c else "**no**"
     print(f'| {s["attack"]} | {det} | {rules} |')
 if per.get("outside attacks"):
     print(f'\nAlerts outside attack windows: {sum(per["outside attacks"].values())} {dict(per["outside attacks"])}')

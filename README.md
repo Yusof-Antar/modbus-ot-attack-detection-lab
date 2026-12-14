@@ -1,34 +1,178 @@
-# Modbus/OT attack and detection lab
+# Modbus/OT Attack & Detection Lab
 
-A small fake electrical substation in Docker. It shows:
-- why Modbus TCP is dangerous (no login, no encryption),
-- how an attacker can trip the plant,
-- how to detect that with Suricata.
+A small electrical substation simulated in Docker. It shows three things:
 
-> Lab only. Everything runs on your own machine. Never point these scripts at real equipment.
+1. **Attack.** An attacker on the network can read the plant and shut it down. Modbus TCP has no login and no encryption.
+2. **Detect.** 10 Suricata rules caught **all 6 attacks**. In 2 minutes of normal operator traffic (**241 legitimate Modbus requests**) they raised **0 false alarms**.
+3. **Protect.** An allow-list firewall blocks every host except the operator screen (HMI). The HMI keeps working.
+
+> ⚠️ **Lab only.** Everything runs in Docker on one machine. All values are simulated. Never point these scripts at real equipment.
+
+![Dashboard during the attack](docs/img/2_under_attack.png)
+*The plant during the attack. One Modbus write lowered the protection setpoint from 85 °C to 20 °C. The PLC's own safety logic then opened every breaker. Suricata flagged the attacker (172.30.0.66) on 9 different rules.*
+
+---
+
+## Why this matters
+
+Industrial controllers (PLCs) in power, water and factories often speak **Modbus TCP**, a protocol from 1979. It has **no authentication**. Any device that can reach port 502 can read every value or send commands. In this lab the most damaging attack doesn't even touch a breaker directly. It changes one *setting*, and the PLC's own protection logic trips the whole substation.
 
 ## Architecture
+
 ```
- hmi 172.30.0.20 --reads--> plc 172.30.0.10:502 <--attacks-- attacker 172.30.0.66
-                                   |
-                          sensor (Suricata) sees all PLC traffic
+                 ot_net 172.30.0.0/24 (Docker bridge)
+ ┌──────────────────────┐        ┌───────────────────────────────┐
+ │ hmi  172.30.0.20     │ reads  │ plc  172.30.0.10 :502         │
+ │ operator + dashboard ├───────►│ simulated substation          │
+ │ http://localhost:8080│        │ (pymodbus server)             │
+ └──────────────────────┘        │  └─ sensor: Suricata 8, shares│
+ ┌──────────────────────┐ attacks│     the PLC's network, sees   │
+ │ attacker 172.30.0.66 ├───────►│     every packet to the PLC   │
+ │ nmap, pymodbus,      │        └───────────────────────────────┘
+ │ tcpdump              │
+ └──────────────────────┘
 ```
 
-## Run
+| Component | What it is |
+|---|---|
+| `plc/plc.py` | Simulated substation PLC: bus voltage, frequency, transformer temperature, 3 feeder breakers, and an over-temperature **trip setpoint** (85 °C). If the temperature ≥ setpoint, it opens all breakers. Every change goes to an event log. |
+| `hmi/app.py` | The operator screen. It polls the PLC read-only every second and serves the web dashboard (live values, charts, PLC event log, IDS alerts, hosts talking to the PLC). It is the **only** host allowed to talk to the PLC. |
+| `attacker/scripts/` | 6 attack scripts and `run_all.sh`, which runs them in order and saves one `.pcap` per attack. |
+| `sensor/rules/local.rules` | 10 Suricata detection rules. |
+| `tools/report.py` | Matches every alert to the attack that caused it and counts false positives in the baseline. |
+| `tools/harden.sh` | Mitigation: allow-list firewall on the PLC. |
+| `run_experiment.sh` | The whole experiment, repeatable: fresh lab → 2-min baseline → all attacks → report. |
+
+### PLC register map (simulated)
+
+| Type | Address | Meaning |
+|---|---|---|
+| Holding register | 0 | Bus voltage (V) |
+| Holding register | 1 | Frequency (Hz × 100) |
+| Holding register | 2 | Transformer temperature (°C) |
+| Holding register | 3-5 | Feeder 1-3 current (A) |
+| Holding register | **10** | **Over-temperature trip setpoint (°C), normally 85** |
+| Coil | 0-2 | Breaker 1-3 (1 = closed) |
+
+---
+
+## Normal operation (baseline)
+
+![Normal operation](docs/img/1_normal.png)
+
+For 2 minutes the HMI was the only client. Suricata logged **241 Modbus transactions** from 172.30.0.20 and raised **0 alerts**.
+
+## The attacks
+
+| # | Attack | What happened |
+|---|---|---|
+| 1 | **Recon**: `nmap` host discovery, 100-port scan, `modbus-discover` | Found the PLC on 502/tcp. The device-identification request (FC 17) revealed the software: `Slave ID data: Pymodbus`. |
+| 2 | **Read everything** (FC 1, FC 3) | Read voltage, temperature, currents, the trip setpoint and the breaker states. No login was needed. |
+| 3 | **Open breaker 2** (FC 5, coil 1) | Feeder 2 lost power. The HMI showed `B2 OPEN, 0 A`. |
+| 4 | **Lower the trip setpoint** (FC 6, register 10: 85 → 20) | The PLC logged `TEMP 58 C >= SETPOINT 20 C -> PROTECTION TRIP, all breakers opened`. **The whole substation went dark with one packet.** |
+| 5 | **Request flood**: 8 connections, 10 s | 32,686 requests (≈3,300/s). |
+| 6 | **Restore** (FC 6 + FC 15) | Put the setpoint back to 85 and closed all breakers. It is still an unauthorized write, so it must alert too. |
+
+Packet evidence for attack 4, from `captures/4_lower_setpoint.pcap` (tshark):
+```
+frame  src           dst           func  register  value
+4      172.30.0.66   172.30.0.10   3     10                 <- read the current setpoint
+8      172.30.0.66   172.30.0.10   6     10        20       <- Write Single Register: setpoint = 20 °C
+```
+There is no authentication step anywhere in the exchange: connect, write, done.
+
+## Detection results
+
+These come from `tools/report.py` on the final run; see [docs/results.md](docs/results.md):
+
+| Attack | Detected | Alerts (rule: count) |
+|---|---|---|
+| 1 Recon | ✅ | port scan: 5 · connection from unknown host: 3 · fingerprinting FC 17: 1 · fingerprinting FC 43: 1 · read from non-HMI host: 1 |
+| 2 Read everything | ✅ | read from non-HMI host: 1 |
+| 3 Open breaker | ✅ | write from unauthorized host: 1 · breaker command (coil write): 1 |
+| 4 Lower setpoint | ✅ | write from unauthorized host: 1 · write to trip setpoint: 1 · **CRITICAL setpoint below operating temperature: 1** |
+| 5 Flood | ✅ | request flood: 2 · connection from unknown host: 1 |
+| 6 Restore | ✅ | write from unauthorized host: 2 · write to trip setpoint: 1 · breaker command: 1 |
+| **Baseline (normal HMI traffic, 2 min)** | — | **0 alerts / 241 transactions** |
+
+![After all attacks](docs/img/3_after_all_attacks.png)
+*After the restore step: the plant is back to normal, and the IDS keeps the full history of 24 alerts, all from 172.30.0.66.*
+
+### The rules ([sensor/rules/local.rules](sensor/rules/local.rules))
+
+| SID | Rule | Idea |
+|---|---|---|
+| 1000001 | Modbus WRITE from unauthorized host | Any write function code from a host that is not the HMI |
+| 1000002 | Write to protection trip setpoint | This setting should never change remotely, so alert on any source |
+| 1000010 | CRITICAL: setpoint set below operating temperature | Value check: setpoint < 60 °C means a forced trip |
+| 1000003 | Breaker command (coil write) | Coil writes from a host that is not the HMI |
+| 1000004 | READ from non-HMI host | Data collection / recon (rate-limited to 1 per minute per source) |
+| 1000005/6 | Device fingerprinting (FC 17 / FC 43) | Function codes that scanners use |
+| 1000007 | Connection to 502 from unknown host | New TCP sessions to the PLC |
+| 1000008 | Port scan against the PLC | ≥ 20 SYNs in 10 s |
+| 1000009 | Request flood | ≥ 100 requests in 5 s from one source (the HMI sends about 2/s) |
+
+### Something I learned: Suricata counts Modbus addresses from 1
+
+My first setpoint rule used `address 10`, and it **never fired**, even though Suricata's own log showed the write to address 10. So I replayed `4_lower_setpoint.pcap` offline against test rules for addresses 9, 10 and 11. **Only `address 11` matched.** Suricata's `modbus: address` uses the 1-based *register number*, while the protocol (and pymodbus, and Wireshark's "Reference Number") use the 0-based address. The rule now uses `address 11`, with a comment explaining why. Without testing every rule against real attack traffic, this gap would have gone unnoticed.
+
+## Protection: allow-list firewall
+
+Detection only tells you that something happened. In OT the first defence is to make sure only the HMI can reach the PLC. `tools/harden.sh` adds two iptables rules to the PLC's interface ([full output](docs/hardening_output.txt)):
+
+```
+$ sh tools/harden.sh
+ pkts bytes target  prot  source        destination
+    0     0 ACCEPT  tcp   172.30.0.20   0.0.0.0/0     tcp dpt:502
+    0     0 DROP    tcp   0.0.0.0/0     0.0.0.0/0     tcp dpt:502
+
+$ docker compose exec attacker python 2_read_all.py
+Connection to (172.30.0.10, 502) failed: timed out
+
+$ docker compose logs hmi   # the HMI keeps working
+HMI V=232 f=50.08 T=56 I=[80, 86, 117] trip@85 breakers=[True, True, True]
+```
+
+Other mitigations a real site would add:
+- Network segmentation (IEC 62443 zones and conduits) with the PLC on its own VLAN.
+- A Modbus-aware gateway that only allows read function codes from monitoring systems.
+- Modbus/TCP Security (TLS with role-based certificates) where the devices support it.
+- Write protection on the PLC itself (key switch or run mode).
+- Sending these IDS alerts to a SIEM.
+
+## Limitations (being honest)
+
+- The PLC is a Python simulation (pymodbus), not real hardware. Timing and responses differ from a real PLC.
+- Suricata raised `value_mismatch` **anomaly** events (215 of them) on the simulator's normal responses. It is a protocol-parser quirk of pymodbus, not an alert; none of my rules match on it. With a real PLC I would check this before building any rule on parser anomalies.
+- The rules trust the HMI's IP address. An attacker who takes over the HMI, or spoofs its IP on a flat network, would not trigger the "unauthorized host" rules. The setpoint rules (1000002/1000010) still fire, because they don't depend on the source.
+- One run, one machine, one attacker. The numbers show the rules work. They are not a benchmark.
+
+## Run it yourself
+
+Requirements: Docker Desktop (or Docker + Compose).
 ```bash
-docker compose up -d --build
-docker compose logs -f hmi plc      # watch the plant
-docker compose exec attacker bash   # attack from here
-tail -f sensor/logs/fast.log        # alerts
+docker compose up -d --build        # start the lab, dashboard at http://localhost:8080
+sh run_experiment.sh                # full experiment: baseline + all attacks + report (~6 min)
+docker compose exec attacker sh     # or attack by hand: python scripts/4_lower_setpoint.py
+sh tools/harden.sh                  # apply the firewall (sh tools/harden.sh undo to remove)
+docker compose down
 ```
-Without Docker (PLC + HMI only): `PLC_PORT=5020 python plc/plc.py`, then `PLC_HOST=127.0.0.1 PLC_PORT=5020 python hmi/hmi.py`.
+Packet captures go to `captures/` (open them in Wireshark). Suricata logs go to `sensor/logs/` (`fast.log`, `eve.json`).
 
-## Results
-_To fill in Week 3-4: attacks table, rules table, alerts caught / false positives._
+## What this project shows
 
-## Status
-- [x] Week 1: plant (PLC + HMI) runs and was tested locally
-- [ ] Docker lab running (needs Docker Desktop)
-- [ ] Week 2: attack scripts + pcaps + docs/attacks.md
-- [ ] Week 3: Suricata rules + detection results
-- [ ] Week 4: README results, GIF, gitleaks, public repo
+- **OT/ICS security basics:** Modbus TCP, function codes, why there is no authentication, and how process safety logic can be turned against the plant.
+- **Offensive:** recon with nmap NSE, unauthorized reads and writes, and DoS with Python/pymodbus.
+- **Defensive:** writing and testing Suricata 8 rules (Modbus keywords, thresholds), measuring false positives against a baseline, and finding and fixing a rule bug by replaying pcaps.
+- **Engineering:** Docker Compose networking, a Flask + Chart.js dashboard, and a repeatable experiment script with an automatic results report.
+
+## Structure
+```
+plc/            simulated substation PLC
+hmi/            operator screen + security dashboard (Flask, Chart.js)
+attacker/       attack scripts (nmap, pymodbus, tcpdump)
+sensor/         Suricata config + rules, logs
+tools/          report.py (results), harden.sh (firewall)
+captures/       pcap per attack + timeline
+docs/           screenshots, results.md, hardening output
+```

@@ -29,11 +29,11 @@ services:
     image: jasonish/suricata:latest
     network_mode: "service:plc"
     cap_add: [NET_ADMIN, NET_RAW, SYS_NICE]
-    volumes: ["./sensor/rules:/etc/suricata/rules/lab:ro", "./sensor/logs:/var/log/suricata"]
+    volumes: ["./sensor/rules:/lab-rules:ro", "./sensor/suricata.yaml:/lab-config/suricata.yaml:ro", "./sensor/logs:/var/log/suricata"]
     command: >
+      -c /lab-config/suricata.yaml
       -i eth0
-      --set app-layer.protocols.modbus.enabled=yes
-      -S /etc/suricata/rules/lab/local.rules
+      -S /lab-rules/local.rules
     depends_on: [plc]
 
 networks:

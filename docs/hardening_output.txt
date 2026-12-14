@@ -1,0 +1,13 @@
+$ sh tools/harden.sh
+Chain INPUT (policy ACCEPT 2817 packets, 4028K bytes)
+ pkts bytes target     prot opt in     out     source               destination         
+    0     0 ACCEPT     6    --  *      *       172.30.0.20          0.0.0.0/0            tcp dpt:502
+    0     0 DROP       6    --  *      *       0.0.0.0/0            0.0.0.0/0            tcp dpt:502
+
+$ docker compose exec attacker python 2_read_all.py
+Connection to (172.30.0.10, 502) failed: timed out
+cannot reach PLC at 172.30.0.10:502
+
+$ docker compose logs hmi   # the HMI keeps working
+HMI V=232 f=50.08 T=56 I=[80, 86, 117] trip@85 breakers=[True, True, True]
+HMI V=228 f=49.99 T=58 I=[88, 110, 112] trip@85 breakers=[True, True, True]

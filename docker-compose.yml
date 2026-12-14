@@ -1,0 +1,36 @@
+# Lab network: everything runs only on your laptop.
+#   plc       172.30.0.10  fake substation PLC (Modbus TCP 502)
+#   hmi       172.30.0.20  operator screen, the only allowed client
+#   attacker  172.30.0.66  you, with nmap + pymodbus
+#   sensor    shares the PLC's network, so it sees all PLC traffic
+services:
+  plc:
+    build: { context: ., dockerfile: plc/Dockerfile }
+    networks: { ot_net: { ipv4_address: 172.30.0.10 } }
+
+  hmi:
+    build: { context: ., dockerfile: hmi/Dockerfile }
+    environment: { PLC_HOST: 172.30.0.10 }
+    depends_on: [plc]
+    networks: { ot_net: { ipv4_address: 172.30.0.20 } }
+
+  attacker:
+    build: { context: ., dockerfile: attacker/Dockerfile }
+    volumes: ["./attacker/scripts:/attack/scripts", "./captures:/captures"]
+    cap_add: [NET_ADMIN, NET_RAW]
+    networks: { ot_net: { ipv4_address: 172.30.0.66 } }
+
+  sensor:
+    image: jasonish/suricata:latest
+    network_mode: "service:plc"
+    cap_add: [NET_ADMIN, NET_RAW, SYS_NICE]
+    volumes: ["./sensor/rules:/etc/suricata/rules/lab:ro", "./sensor/logs:/var/log/suricata"]
+    command: >
+      -i eth0
+      --set app-layer.protocols.modbus.enabled=yes
+      -S /etc/suricata/rules/lab/local.rules
+    depends_on: [plc]
+
+networks:
+  ot_net:
+    ipam: { config: [{ subnet: 172.30.0.0/24 }] }

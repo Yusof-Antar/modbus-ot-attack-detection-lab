@@ -1,0 +1,14 @@
+# YOUR detection rules go here (Week 3). Suricata loads only this file.
+# Alerts appear in sensor/logs/fast.log and sensor/logs/eve.json
+#
+# Rule shape:
+#   alert <proto> <src_ip> <src_port> -> <dst_ip> <dst_port> (msg:"..."; <options>; sid:<unique id>; rev:1;)
+#
+# Rules to write (one per attack):
+#   1. Any Modbus WRITE (function codes 5, 6, 15, 16) from an IP that is not the HMI (172.30.0.20)
+#      hint: look up the "modbus: function" keyword in the Suricata docs
+#   2. A port scan / connection to 502 from an unknown IP
+#   3. A flood: too many Modbus requests in a few seconds (hint: "threshold" / "detection_filter")
+#   4. Bonus: a write to the trip setpoint register (address 10)
+#
+# Use sids from 1000001 upward.

@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+sensor/logs/*
+!sensor/logs/.gitkeep
+*.log
+.env

@@ -33,6 +33,26 @@ The HMI isn't only a dashboard — it's a three-page control panel served at `ht
 
 The control panel reaches the attacker and sensor containers through the **Docker socket** (mounted into the HMI in `docker-compose.yml`). Only the six predefined scripts can be launched — the UI never runs arbitrary commands. Lab use only.
 
+<details>
+<summary><b>Reading the Dashboard — every panel, and what to watch under attack</b></summary>
+
+The whole page refreshes once a second from a single `/api/state` call.
+
+| Panel | What it shows | What to watch under attack |
+|---|---|---|
+| **Status banner** (top) | One line of truth for the plant, plus four counters: *IDS alerts*, *unauthorized hosts*, *breakers closed*, *last alert*. | Flips through four states: 🟢 **All systems normal** → 🔴 **Attack in progress** (an alert in the last 30 s) → 🟠 **Plant in abnormal state** (a breaker open or the setpoint changed) → **Incident under review** (restored, but alerts on record). |
+| **Bus voltage / Frequency / Transformer temp / Trip setpoint** | Four KPI cards with a live value and a trend sparkline. | The **Trip setpoint** card turns **red** the instant it leaves 85 °C (attack 4). **Transformer temp** turns red if it ever sits at/above the setpoint. |
+| **Single-line diagram** | A one-line schematic: incoming supply → main bus → the three feeder breakers. | A breaker drops to **red / OPEN** the moment it trips (attack 3 opens one; attack 4 opens all three). |
+| **Feeder current** | The three feeder currents over time; a stepped red line on the right axis = number of breakers closed. | Currents collapse to 0 and the "breakers closed" line steps down when feeders trip. |
+| **Temperature vs trip setpoint** | Transformer temperature against the (dashed) setpoint line. | The dashed setpoint line **drops from 85 to 20** under attack 4, crossing the temperature line — the exact condition that trips the plant. |
+| **PLC event log** | The controller's own events (setpoint changes, breaker changes, protection trips). | Shows `TEMP … ≥ SETPOINT … → PROTECTION TRIP` in red — the PLC narrating its own sabotage. |
+| **Hosts talking to the PLC** | Every source IP the IDS has seen on port 502, each tagged **allowed** (the HMI, `172.30.0.20`) or **UNAUTHORIZED**. | `172.30.0.66` appears as a red UNAUTHORIZED host as soon as the attacker touches the PLC. |
+| **Alerts by rule** | A bar per firing rule, bar colour = severity. | Bars appear/grow as each attack fires its rules; the CRITICAL setpoint rule shows in red. |
+| **Alert feed** | The latest alerts: time, **severity** badge, source, rule, **MITRE ATT&CK for ICS** technique, and SID. | The live record of the intrusion — read top-down to replay exactly what the attacker did and when. |
+
+**Severity colours** (alert feed and the "alerts by rule" bars): 🔴 `CRITICAL` · 🟠 `HIGH` · 🟡 `MEDIUM` · 🔵 `LOW`.
+</details>
+
 ---
 
 ## Why this matters
@@ -88,16 +108,146 @@ Industrial controllers (PLCs) in power, water and factories often speak **Modbus
 
 For 2 minutes the HMI was the only client. Suricata logged **240 Modbus transactions** from 172.30.0.20 and raised **0 alerts**.
 
-## The attacks
+## The attacks (playbook)
 
-| # | Attack | What happened |
+Six attacks run in the order a real intrusion would follow: **find → read → control → sabotage → disrupt → cover up.** Each one is a script in `attacker/scripts/`, and each has a one-click button on the **Attacker** page.
+
+**Criticality scale** — the process-impact of each attack, highest first:
+
+| | Level | Meaning |
 |---|---|---|
-| 1 | **Recon**: `nmap` host discovery, 100-port scan, `modbus-discover` | Found the PLC on 502/tcp. The device-identification request (FC 17) revealed the software: `Slave ID data: Pymodbus`. |
-| 2 | **Read everything** (FC 1, FC 3) | Read voltage, temperature, currents, the trip setpoint and the breaker states. No login was needed. |
-| 3 | **Open breaker 2** (FC 5, coil 1) | Feeder 2 lost power. The HMI showed `B2 OPEN, 0 A`. |
-| 4 | **Lower the trip setpoint** (FC 6, register 10: 85 → 20) | The PLC logged `TEMP 54 C >= SETPOINT 20 C -> PROTECTION TRIP, all breakers opened`. **The whole substation went dark with one packet.** |
-| 5 | **Request flood**: 8 connections, 10 s | 37,257 requests (≈3,700/s). |
-| 6 | **Restore** (FC 6 + FC 15) | Put the setpoint back to 85 and closed all breakers. It is still an unauthorized write, so it must alert too. |
+| 🔴 | **Critical** | Physical/safety impact or full loss of the process. |
+| 🟠 | **High** | Unauthorized control, or loss of availability/visibility. |
+| 🟡 | **Medium** | Information disclosure, or unauthorized writes with limited/recoverable impact. |
+| 🟢 | **Low** | Reconnaissance — no state change, but the precursor to everything above. |
+
+| # | Attack | What it achieves | Criticality |
+|---|---|---|---|
+| 1 | **Recon & fingerprint** | Locates the PLC and identifies the software — the map for every later step. | 🟢 Low |
+| 2 | **Read all registers** | Steals the full process state (voltages, currents, setpoint, breakers). | 🟡 Medium |
+| 3 | **Open breaker 2** | Unauthorized control: cuts power to one feeder. | 🟠 High |
+| 4 | **Lower the trip setpoint** | Sabotage: turns the PLC's own safety logic into a kill switch — trips the whole substation. | 🔴 **Critical** |
+| 5 | **Request flood (DoS)** | Denies availability: the HMI loses visibility of the plant. | 🟠 High |
+| 6 | **Restore** | Covers tracks: returns the plant to normal so the intrusion is less obvious. | 🟡 Medium |
+
+> [!TIP]
+> **Two ways to run each attack.** Click its button on the **Attacker** page (`/attacker`) and watch the output stream live, **or** run it in a terminal from the project folder. The terminal commands below are what the buttons run under the hood — both come from the attacker host `172.30.0.66`.
+
+<details>
+<summary><b>1 · Recon &amp; fingerprint</b> &nbsp;—&nbsp; 🟢 Low &nbsp;·&nbsp; MITRE <code>T0846</code>, <code>T0888</code></summary>
+
+**What it does.** Three `nmap` sweeps: find any host with `502/tcp` open on the subnet, scan the PLC's top 100 ports, then run the `modbus-discover` NSE script (Modbus function codes **17/43**) to ask the device what it is.
+
+**What it achieves.** Confirms the PLC is reachable on Modbus and leaks its identity — the real run returned `Slave ID data: Pymodbus`. No process change, but this is the reconnaissance every later attack depends on.
+
+**Why Low.** Read-only discovery; nothing on the plant changes. It is a precursor, so the IDS still flags it loudly.
+
+```bash
+# Attacker page: click "Launch · Recon & fingerprint"
+docker compose exec attacker sh scripts/1_recon.sh
+```
+
+**Should trigger:** port scan (`1000008`), connection from unknown host (`1000007`), device fingerprinting FC 17 & FC 43 (`1000005`/`1000006`), read from non-HMI host (`1000004`).
+</details>
+
+<details>
+<summary><b>2 · Read all registers</b> &nbsp;—&nbsp; 🟡 Medium &nbsp;·&nbsp; MITRE <code>T0801</code></summary>
+
+**What it does.** Opens a Modbus connection and reads holding registers 0–10 (**FC 3**) and the three breaker coils (**FC 1**).
+
+**What it achieves.** Full theft of the live process state — bus voltage, frequency, transformer temperature, feeder currents, the trip setpoint and every breaker position. **No authentication is required**; the read just succeeds.
+
+**Why Medium.** Information disclosure only — no value is changed — but it hands the attacker everything needed to plan sabotage.
+
+```bash
+# Attacker page: click "Launch · Read all registers"
+docker compose exec attacker python scripts/2_read_all.py
+```
+
+**Should trigger:** read from non-HMI host (`1000004`).
+</details>
+
+<details>
+<summary><b>3 · Open breaker 2</b> &nbsp;—&nbsp; 🟠 High &nbsp;·&nbsp; MITRE <code>T0855</code></summary>
+
+**What it does.** Writes coil 1 = `OFF` with **FC 5 (Write Single Coil)**.
+
+**What it achieves.** Directly de-energises feeder 2 — the single-line diagram turns that feeder red and the HMI shows `B2 OPEN · 0 A`. A real, unauthorized control action on the process.
+
+**Why High.** Causes a genuine (if localized) outage with a single packet, and no credential was needed.
+
+```bash
+# Attacker page: click "Launch · Open breaker 2"
+docker compose exec attacker python scripts/3_open_breaker.py
+```
+
+**Should trigger:** Modbus write from unauthorized host (`1000001`), breaker/coil-write command (`1000003`).
+</details>
+
+<details>
+<summary><b>4 · Lower the trip setpoint</b> &nbsp;—&nbsp; 🔴 <b>Critical</b> &nbsp;·&nbsp; MITRE <code>T0836</code></summary>
+
+**What it does.** Writes holding register 10 (the over-temperature **trip setpoint**) from `85` down to `20 °C` with **FC 6 (Write Single Register)**.
+
+**What it achieves.** The attacker never touches a breaker. The PLC's own protection logic sees `temperature (≈54 °C) ≥ setpoint (20 °C)`, decides the transformer is overheating, and **opens every breaker** — the whole substation goes dark from one write. This is the signature ICS attack: *turn the plant's safety system against itself.*
+
+**Why Critical.** Safety-parameter sabotage with full loss of process, triggered by changing a single value. This is why one rule (`1000010`) checks the setpoint's *value*, not just who wrote it.
+
+```bash
+# Attacker page: click "Launch · Lower the trip setpoint"
+docker compose exec attacker python scripts/4_lower_setpoint.py
+```
+
+**Should trigger:** write from unauthorized host (`1000001`), write to protection setpoint (`1000002`), and **CRITICAL setpoint below operating temperature (`1000010`)**.
+</details>
+
+<details>
+<summary><b>5 · Request flood (DoS)</b> &nbsp;—&nbsp; 🟠 High &nbsp;·&nbsp; MITRE <code>T0814</code></summary>
+
+**What it does.** Opens **8 connections** and hammers the PLC with 100-register reads for **10 seconds** (tens of thousands of requests — the final run sent 37,257, ≈3,700/s).
+
+**What it achieves.** Saturates the controller so legitimate HMI polls are delayed or dropped — the operator loses live visibility of the plant.
+
+**Why High.** Availability loss: in OT, "the operator can't see the process" is itself a dangerous condition, even without changing a value.
+
+```bash
+# Attacker page: click "Launch · Request flood (DoS)"
+docker compose exec attacker python scripts/5_flood.py
+```
+
+**Should trigger:** Modbus request flood (`1000009`, rate threshold).
+</details>
+
+<details>
+<summary><b>6 · Restore</b> &nbsp;—&nbsp; 🟡 Medium &nbsp;·&nbsp; MITRE <code>T0836</code>, <code>T0855</code></summary>
+
+**What it does.** Writes the setpoint back to `85` (**FC 6**) and recloses all three breakers (**FC 15, Write Multiple Coils**).
+
+**What it achieves.** Returns the plant to normal. In an intrusion this is how an attacker **covers their tracks** so the sabotage looks like a transient fault.
+
+**Why Medium.** The plant ends up healthy, but these are still unauthorized writes — and the lab's point is that *they alert anyway*, so the clean-up is on record.
+
+```bash
+# Attacker page: click "Launch · Restore to normal"
+docker compose exec attacker python scripts/6_restore.py
+```
+
+**Should trigger:** write from unauthorized host (`1000001` ×2), write to protection setpoint (`1000002`), breaker/coil-write command (`1000003`).
+</details>
+
+<details>
+<summary><b>Run the whole chain, or drive it by hand</b></summary>
+
+```bash
+# All six in order, with a pcap per attack (also the Attacker page "Run the full chain" button)
+docker compose exec attacker sh scripts/run_all.sh
+
+# Or open a shell in the attacker and run scripts yourself
+docker compose exec attacker sh
+cd scripts && python 4_lower_setpoint.py
+```
+On Windows these `docker compose` commands work in PowerShell or Git Bash. The scripts read the PLC address from `PLC_HOST` (default `172.30.0.10`).
+</details>
 
 Packet evidence for attack 4, from `captures/4_lower_setpoint.pcap` (tshark):
 ```

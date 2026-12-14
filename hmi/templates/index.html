@@ -80,23 +80,23 @@
   .kpi .row { display:flex; align-items:baseline; gap:6px; }
   .kpi .val { font-size:clamp(26px,2.3vw,38px); font-weight:700; letter-spacing:-.02em; font-family:var(--mono); }
   .kpi .unit { color:var(--muted); font-size:14px; }
-  .kpi .note { font-size:12px; color:var(--dim); margin-top:2px; min-height:18px; }
-  .kpi .spark { height:46px; margin:8px -20px 0; }
+  .kpi .note { font-size:12px; color:var(--dim); margin-top:2px; }
+  .kpi .spark { position:relative; margin:8px -20px 0; }
   .kpi.alarm { border-color:rgba(239,68,68,.5); background:linear-gradient(180deg, rgba(239,68,68,.14), rgba(239,68,68,.02)); }
   .kpi.alarm .val { color:#ff6b6b; } .kpi.alarm .note { color:#ff8a8a; font-weight:600; }
 
   /* single-line diagram */
-  .sld svg { width:100%; height:100%; max-height:clamp(240px,34vh,400px); display:block; margin:auto; }
+  .sld svg { width:100%; height:auto; display:block; }
   .sld #sld { flex:1; display:flex; align-items:center; }
   .legend { display:flex; gap:16px; font-size:12px; color:var(--muted); margin-top:6px; }
   .legend i { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:6px; vertical-align:-1px; }
 
   .card { display:flex; flex-direction:column; }
-  .chart { position:relative; flex:1; min-height:clamp(220px,30vh,420px); }
-  #chartAwrap { flex:none; }
+  .chart { position:relative; margin-top:auto; margin-bottom:auto; }
+
 
   /* timeline */
-  .timeline { list-style:none; margin:0; padding:0; max-height:260px; overflow:auto; }
+  .timeline { list-style:none; margin:0; padding:0; }
   .timeline li { display:grid; grid-template-columns:70px 16px 1fr; gap:10px; padding:7px 0; align-items:start; }
   .timeline .t { font-family:var(--mono); font-size:12px; color:var(--muted); padding-top:1px; }
   .timeline .d { width:10px; height:10px; border-radius:50%; margin-top:5px; box-shadow:0 0 0 3px rgba(255,255,255,.04); }
@@ -137,7 +137,7 @@
   .policy b { color:var(--accent); font-size:11px; letter-spacing:.07em; text-transform:uppercase; }
   footer { text-align:center; color:var(--dim); font-size:12px; padding:14px 0 26px; }
   .tablewrap { overflow-x:auto; margin:0 -6px; }
-  td { white-space:nowrap; } td:nth-child(4) { white-space:normal; min-width:220px; }
+  td { white-space:nowrap; } td:nth-child(4) { white-space:normal; }
   .mname { font-size:12px; }
   /* laptop / tablet: 2 columns */
   @media (max-width:1280px) { .s3 { grid-column:span 6; } .s4,.s5,.s7,.s8 { grid-column:span 12; } }
@@ -229,14 +229,14 @@ Chart.defaults.font.family = "Inter, system-ui, sans-serif"; Chart.defaults.font
 const fade = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n>>16},${(n>>8)&255},${n&255},${a})`; };
 const grad = (color, top=.35) => ctx => { const {ctx:c, chartArea:a} = ctx.chart; if (!a) return null;
   const g = c.createLinearGradient(0, a.top, 0, a.bottom); g.addColorStop(0, fade(color, top)); g.addColorStop(1, fade(color, 0)); return g; };
-const base = {animation:false, responsive:true, maintainAspectRatio:false, interaction:{mode:"index", intersect:false},
+const base = {animation:false, responsive:true, maintainAspectRatio:true, aspectRatio:2, interaction:{mode:"index", intersect:false},
   elements:{point:{radius:0, hoverRadius:3}, line:{borderWidth:2, tension:.35}},
   plugins:{legend:{position:"top", align:"end", labels:{boxWidth:8, boxHeight:8, usePointStyle:true, pointStyle:"circle", padding:14}},
            tooltip:{backgroundColor:"#0f1623", borderColor:"rgba(255,255,255,.1)", borderWidth:1, padding:10}}};
 const xAxis = {grid:{display:false}, ticks:{maxTicksLimit:7, maxRotation:0}};
 
 const spark = (id, color) => new Chart($(id), {type:"line", data:{labels:[], datasets:[{data:[], borderColor:color, backgroundColor:grad(color,.3), fill:true, borderWidth:1.6, tension:.35}]},
-  options:{animation:false, responsive:true, maintainAspectRatio:false, elements:{point:{radius:0}}, plugins:{legend:{display:false}, tooltip:{enabled:false}},
+  options:{animation:false, responsive:true, maintainAspectRatio:true, aspectRatio:6, elements:{point:{radius:0}}, plugins:{legend:{display:false}, tooltip:{enabled:false}},
            scales:{x:{display:false}, y:{display:false, grace:"20%"}}, layout:{padding:0}}});
 const sparks = {v:spark("sp-v", C.accent), f:spark("sp-f", C.violet), t:spark("sp-t", C.warn), sp:spark("sp-sp", C.ok)};
 
@@ -250,8 +250,8 @@ const chartT = new Chart($("chartT"), {type:"line", data:{labels:[], datasets:[
   {label:"Temperature", data:[], borderColor:C.warn, backgroundColor:grad(C.warn,.3), fill:true},
   {label:"Trip setpoint", data:[], borderColor:C.bad, borderDash:[6,4], stepped:true, tension:0, backgroundColor:fade(C.bad,.06), fill:"end"}]},
   options:{...base, scales:{x:xAxis, y:{min:0, max:100, grid:{color:C.grid}}}}});
-const chartA = new Chart($("chartA"), {type:"bar", data:{labels:[], datasets:[{data:[], backgroundColor:[], borderRadius:6, borderSkipped:false, barThickness:14}]},
-  options:{indexAxis:"y", animation:false, responsive:true, maintainAspectRatio:false,
+const chartA = new Chart($("chartA"), {type:"bar", data:{labels:[], datasets:[{data:[], backgroundColor:[], borderRadius:6, borderSkipped:false, barPercentage:.7, categoryPercentage:.9}]},
+  options:{indexAxis:"y", animation:false, responsive:true, maintainAspectRatio:true, aspectRatio:2.4,
     plugins:{legend:{display:false}, tooltip:base.plugins.tooltip},
     scales:{x:{beginAtZero:true, suggestedMax:5, ticks:{precision:0, stepSize:1}, grid:{color:C.grid}}, y:{grid:{display:false}, ticks:{color:"#c3ccd9", font:{size:12},
       callback(v) { const l = this.getLabelForValue(v), max = innerWidth < 720 ? 18 : 60; return l.length > max ? l.slice(0, max - 1) + "…" : l; }}}}}});
@@ -327,7 +327,6 @@ async function tick() {
   const rules = a.by_rule;
   $("noalerts").style.display = rules.length ? "none" : "block";
   $("chartAwrap").style.display = rules.length ? "block" : "none";
-  $("chartAwrap").style.height = (rules.length * 30 + 40) + "px";
   chartA.data.labels = rules.map(r => r.sig.replace(/^OT /, ""));
   chartA.data.datasets[0].data = rules.map(r => r.n);
   chartA.data.datasets[0].backgroundColor = rules.map(r => sevOf(r.sid, r.sev)[2]);

@@ -88,7 +88,9 @@ def api_state():
         e.get("src_ip") for e in eve
         if e.get("dest_port") == 502 and e.get("event_type") in ("modbus", "flow", "alert")
     )
-    by_rule = Counter(a["alert"]["signature"] for a in alerts)
+    by_rule = Counter(
+        (a["alert"]["signature"], a["alert"].get("signature_id"), a["alert"].get("severity")) for a in alerts
+    )
     by_src = Counter(a.get("src_ip", "?") for a in alerts)
     recent = [
         {
@@ -102,7 +104,8 @@ def api_state():
     return jsonify(
         plant=snap, history=hist, events=events[::-1],
         clients=[{"ip": ip, "events": n, "allowed": ip == ALLOWED_CLIENT} for ip, n in clients.most_common(8)],
-        alerts={"total": len(alerts), "by_rule": by_rule.most_common(),
+        alerts={"total": len(alerts),
+                "by_rule": [{"sig": s, "sid": sid, "sev": sev, "n": n} for (s, sid, sev), n in by_rule.most_common()],
                 "by_src": by_src.most_common(), "recent": recent},
     )
 

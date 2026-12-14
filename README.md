@@ -36,7 +36,7 @@ Industrial controllers (PLCs) in power, water and factories often speak **Modbus
 | Component | What it is |
 |---|---|
 | `plc/plc.py` | Simulated substation PLC: bus voltage, frequency, transformer temperature, 3 feeder breakers, and an over-temperature **trip setpoint** (85 °C). If the temperature ≥ setpoint, it opens all breakers. Every change goes to an event log. |
-| `hmi/app.py` | The operator screen. It polls the PLC read-only every second and serves the web dashboard (live values, charts, PLC event log, IDS alerts, hosts talking to the PLC). It is the **only** host allowed to talk to the PLC. |
+| `hmi/app.py` | The operator screen. It polls the PLC read-only every second and serves the web dashboard: an attack-status banner, live values with trends, a single-line diagram of the breakers, charts, the PLC event log, hosts talking to the PLC, and an alert feed with severity and MITRE ATT&CK for ICS technique. It works on desktop and mobile. It is the **only** host allowed to talk to the PLC. |
 | `attacker/scripts/` | 6 attack scripts and `run_all.sh`, which runs them in order and saves one `.pcap` per attack. |
 | `sensor/rules/local.rules` | 10 Suricata detection rules. |
 | `tools/report.py` | Matches every alert to the attack that caused it and counts false positives in the baseline. |
@@ -70,7 +70,7 @@ For 2 minutes the HMI was the only client. Suricata logged **240 Modbus transact
 | 2 | **Read everything** (FC 1, FC 3) | Read voltage, temperature, currents, the trip setpoint and the breaker states. No login was needed. |
 | 3 | **Open breaker 2** (FC 5, coil 1) | Feeder 2 lost power. The HMI showed `B2 OPEN, 0 A`. |
 | 4 | **Lower the trip setpoint** (FC 6, register 10: 85 → 20) | The PLC logged `TEMP 54 C >= SETPOINT 20 C -> PROTECTION TRIP, all breakers opened`. **The whole substation went dark with one packet.** |
-| 5 | **Request flood**: 8 connections, 10 s | 41,739 requests (≈4,200/s). |
+| 5 | **Request flood**: 8 connections, 10 s | 37,257 requests (≈3,700/s). |
 | 6 | **Restore** (FC 6 + FC 15) | Put the setpoint back to 85 and closed all breakers. It is still an unauthorized write, so it must alert too. |
 
 Packet evidence for attack 4, from `captures/4_lower_setpoint.pcap` (tshark):
@@ -90,8 +90,8 @@ These come from `tools/report.py` on the final run; see [docs/results.md](docs/r
 | 1 Recon | ✅ | port scan: 5 · connection from unknown host: 3 · fingerprinting FC 17: 1 · fingerprinting FC 43: 1 · read from non-HMI host: 1 |
 | 2 Read everything | ✅ | read from non-HMI host: 1 |
 | 3 Open breaker | ✅ | write from unauthorized host: 1 · breaker command (coil write): 1 |
-| 4 Lower setpoint | ✅ | write from unauthorized host: 1 · write to trip setpoint: 1 · **CRITICAL setpoint below operating temperature: 1** |
-| 5 Flood | ✅ | request flood: 2 · connection from unknown host: 1 |
+| 4 Lower setpoint | ✅ | write from unauthorized host: 1 · write to trip setpoint: 1 · connection from unknown host: 1 · **CRITICAL setpoint below operating temperature: 1** |
+| 5 Flood | ✅ | request flood: 2 |
 | 6 Restore | ✅ | write from unauthorized host: 2 · write to trip setpoint: 1 · breaker command: 1 |
 | **Baseline (normal HMI traffic, 2 min)** | — | **0 alerts / 240 transactions** |
 
@@ -100,17 +100,17 @@ These come from `tools/report.py` on the final run; see [docs/results.md](docs/r
 
 ### The rules ([sensor/rules/local.rules](sensor/rules/local.rules))
 
-| SID | Rule | Idea |
-|---|---|---|
-| 1000001 | Modbus WRITE from unauthorized host | Any write function code from a host that is not the HMI |
-| 1000002 | Write to protection trip setpoint | This setting should never change remotely, so alert on any source |
-| 1000010 | CRITICAL: setpoint set below operating temperature | Value check: setpoint < 60 °C means a forced trip |
-| 1000003 | Breaker command (coil write) | Coil writes from a host that is not the HMI |
-| 1000004 | READ from non-HMI host | Data collection / recon (rate-limited to 1 per minute per source) |
-| 1000005/6 | Device fingerprinting (FC 17 / FC 43) | Function codes that scanners use |
-| 1000007 | Connection to 502 from unknown host | New TCP sessions to the PLC |
-| 1000008 | Port scan against the PLC | ≥ 20 SYNs in 10 s |
-| 1000009 | Request flood | ≥ 100 requests in 5 s from one source (the HMI sends about 2/s) |
+| SID | Rule | Idea | MITRE ATT&CK for ICS |
+|---|---|---|---|
+| 1000001 | Modbus WRITE from unauthorized host | Any write function code from a host that is not the HMI | T0855 Unauthorized Command Message |
+| 1000002 | Write to protection trip setpoint | This setting should never change remotely, so alert on any source | T0836 Modify Parameter |
+| 1000010 | CRITICAL: setpoint set below operating temperature | Value check: setpoint < 60 °C means a forced trip | T0836 Modify Parameter |
+| 1000003 | Breaker command (coil write) | Coil writes from a host that is not the HMI | T0855 Unauthorized Command Message |
+| 1000004 | READ from non-HMI host | Data collection / recon (rate-limited to 1 per minute per source) | T0801 Monitor Process State |
+| 1000005/6 | Device fingerprinting (FC 17 / FC 43) | Function codes that scanners use | T0888 Remote System Information Discovery |
+| 1000007 | Connection to 502 from unknown host | New TCP sessions to the PLC | T0846 Remote System Discovery |
+| 1000008 | Port scan against the PLC | ≥ 20 SYNs in 10 s | T0846 Remote System Discovery |
+| 1000009 | Request flood | ≥ 100 requests in 5 s from one source (the HMI sends about 2/s) | T0814 Denial of Service |
 
 ### Something I learned: Suricata counts Modbus addresses from 1
 
@@ -143,7 +143,7 @@ Other mitigations a real site would add:
 ## Limitations (being honest)
 
 - The PLC is a Python simulation (pymodbus), not real hardware. Timing and responses differ from a real PLC.
-- Suricata raised `value_mismatch` **anomaly** events (266 in the final run) on the simulator's normal responses. It is a protocol-parser quirk of pymodbus, not an alert; none of my rules match on it. With a real PLC I would check this before building any rule on parser anomalies.
+- Suricata raised `value_mismatch` **anomaly** events (277 in the final run) on the simulator's normal responses. It is a protocol-parser quirk of pymodbus, not an alert; none of my rules match on it. With a real PLC I would check this before building any rule on parser anomalies.
 - The rules trust the HMI's IP address. An attacker who takes over the HMI, or spoofs its IP on a flat network, would not trigger the "unauthorized host" rules. The setpoint rules (1000002/1000010) still fire, because they don't depend on the source.
 - One run, one machine, one attacker. The numbers show the rules work. They are not a benchmark.
 

@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attacker · OT Security Lab</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='%23ef4444' d='M12 2 2 21h20z'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+{% include '_nav.html' %}
+
+<main>
+  <section class="banner attack s12">
+    <div class="state"><div class="icon">⚑</div>
+      <div><div class="title">Attack console</div>
+        <div class="desc">Launch each attack from the attacker host <span class="mono">172.30.0.66</span>. Open the
+          <a href="/">Dashboard</a> in another tab to watch the plant and the IDS react in real time.</div></div></div>
+    <div><button class="btn red" id="runall">▶ Run the full chain (1 → 6)</button></div>
+  </section>
+
+  <section class="card s8">
+    <h2>Attacks <span class="hint">each runs the real script in the attacker container</span></h2>
+    <div class="attacks" id="attacks"></div>
+  </section>
+
+  <section class="card s4">
+    <h2>What to watch <span class="hint">blue-team view</span></h2>
+    <ul style="margin:0; padding-left:18px; color:var(--muted); font-size:13px; line-height:1.9">
+      <li><b style="color:var(--text)">Recon</b> → port-scan &amp; fingerprint alerts on the Dashboard.</li>
+      <li><b style="color:var(--text)">Open breaker</b> → the single-line diagram turns a feeder red.</li>
+      <li><b style="color:var(--text)">Lower setpoint</b> → setpoint card goes red and the PLC trips every breaker.</li>
+      <li><b style="color:var(--text)">Flood</b> → the request-flood rule fires twice.</li>
+      <li><b style="color:var(--text)">Restore</b> → the plant returns to normal, alerts stay in the feed.</li>
+    </ul>
+    <div class="policy"><b>Lab only</b><span>These scripts target the simulated PLC in Docker. Never point them at real equipment.</span></div>
+  </section>
+
+  <section class="card s12">
+    <h2>Live output <span class="hint" id="jobname">idle</span></h2>
+    <div class="run-bar">
+      <span id="spin" class="spinner" style="display:none"></span>
+      <span id="status" class="muted">No attack running. Pick one above.</span>
+      <button class="btn sm" id="clear" style="margin-left:auto">Clear</button>
+    </div>
+    <div class="console" id="console"><span class="muted">Waiting for a launch…</span></div>
+  </section>
+</main>
+<footer>Modbus/OT attack &amp; detection lab · attacks run from 172.30.0.66 · for lab use only</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+setInterval(() => $("clock").textContent = new Date().toLocaleTimeString([], {hour12:false}), 1000);
+
+const ATTACKS = [
+  {id:"1_recon", step:"STEP 1 · RECON", title:"Recon &amp; fingerprint", mitre:"T0846 / T0888", eta:"~2 min",
+   desc:"nmap host discovery, port scan and modbus-discover. Finds the PLC on 502/tcp and reveals it runs pymodbus."},
+  {id:"2_read_all", step:"STEP 2 · COLLECT", title:"Read all registers", mitre:"T0801", eta:"instant",
+   desc:"Connect and read voltage, temperature, feeder currents, the trip setpoint and the breaker states. No login needed."},
+  {id:"3_open_breaker", step:"STEP 3 · CONTROL", title:"Open breaker 2", mitre:"T0855", eta:"instant",
+   desc:"Write coil 1 = OFF. Feeder 2 loses power and the single-line diagram turns red."},
+  {id:"4_lower_setpoint", step:"STEP 4 · SABOTAGE", title:"Lower the trip setpoint", mitre:"T0836", eta:"instant", crit:true,
+   desc:"Write holding register 10 = 20 °C. The PLC's own protection then trips every breaker — the whole substation goes dark with one packet."},
+  {id:"5_flood", step:"STEP 5 · DISRUPT", title:"Request flood (DoS)", mitre:"T0814", eta:"~10 s",
+   desc:"Hammer the PLC with thousands of Modbus requests for 10 seconds from several connections."},
+  {id:"6_restore", step:"STEP 6 · CLEAN UP", title:"Restore to normal", mitre:"—", eta:"instant",
+   desc:"Put the setpoint back to 85 °C and reclose the breakers. Still an unauthorised write, so it alerts too."},
+];
+
+$("attacks").innerHTML = ATTACKS.map(a => `
+  <div class="atk ${a.crit ? "crit" : ""}">
+    <div class="step">${a.step}</div>
+    <h3>${a.title}</h3>
+    <p>${a.desc}</p>
+    <div class="foot"><span class="mitre">${a.mitre}</span>
+      <button class="btn ${a.crit ? "red" : "sm"}" data-atk="${a.id}">Launch · ${a.eta}</button></div>
+  </div>`).join("");
+
+let running = false;
+async function launch(name) {
+  if (running) return;
+  const r = await fetch("/api/attack/" + name, {method:"POST"});
+  if (r.status === 409) { $("status").textContent = "An attack is already running — wait for it to finish."; return; }
+  if (!r.ok) { const e = await r.json().catch(() => ({})); $("status").textContent = "Could not start: " + (e.error || r.status); return; }
+  $("console").innerHTML = "";
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-atk]"); if (b) launch(b.dataset.atk);
+});
+$("runall").onclick = () => launch("run_all");
+$("clear").onclick = () => { $("console").innerHTML = '<span class="muted">cleared</span>'; };
+
+function render(lines) {
+  $("console").innerHTML = lines.map(l => {
+    const cls = l.startsWith("$") ? "cmd" : l.startsWith("[error]") ? "err" : l.startsWith("—") ? "fin" : "";
+    return `<div class="${cls}">${esc(l)}</div>`;
+  }).join("") || '<span class="muted">Waiting for output…</span>';
+  $("console").scrollTop = $("console").scrollHeight;
+}
+async function poll() {
+  let d; try { d = await (await fetch("/api/attack/log")).json(); } catch { return; }
+  running = d.running;
+  $("spin").style.display = d.running ? "inline-block" : "none";
+  document.querySelectorAll("[data-atk],#runall").forEach(b => b.disabled = d.running);
+  $("jobname").textContent = d.name ? (d.name === "run_all" ? "full chain" : d.name.replace("_", " ")) : "idle";
+  $("status").textContent = d.running ? `Running ${d.name}…` : d.name ? `Finished ${d.name}.` : "No attack running. Pick one above.";
+  if (d.lines && d.lines.length) render(d.lines);
+}
+poll(); setInterval(poll, 1000);
+</script>
+</body>
+</html>

@@ -12,8 +12,17 @@ services:
 
   hmi:
     build: { context: ., dockerfile: hmi/Dockerfile }
-    environment: { PLC_HOST: 172.30.0.10, EVENT_LOG: /logs/plc_events.jsonl, EVE_LOG: /suricata/eve.json }
-    volumes: ["./logs:/logs:ro", "./sensor/logs:/suricata:ro"]
+    environment:
+      PLC_HOST: 172.30.0.10
+      EVENT_LOG: /logs/plc_events.jsonl
+      EVE_LOG: /suricata/eve.json
+      RULES_FILE: /rules/local.rules
+      SURICATA_LOG: /suricata/suricata.log
+    volumes:
+      - "./logs:/logs:ro"
+      - "./sensor/logs:/suricata:ro"
+      - "./sensor/rules:/rules"                      # Rules page edits local.rules here
+      - "/var/run/docker.sock:/var/run/docker.sock"  # lab control: launch attacks + reload Suricata
     ports: ["127.0.0.1:8080:8080"]   # dashboard: http://localhost:8080
     depends_on: [plc]
     networks: { ot_net: { ipv4_address: 172.30.0.20 } }
@@ -28,6 +37,7 @@ services:
   sensor:
     image: jasonish/suricata:latest
     network_mode: "service:plc"
+    restart: unless-stopped          # re-attaches to the PLC's network if the PLC restarts
     cap_add: [NET_ADMIN, NET_RAW, SYS_NICE]
     volumes: ["./sensor/rules:/lab-rules:ro", "./sensor/suricata.yaml:/lab-config/suricata.yaml:ro", "./sensor/logs:/var/log/suricata"]
     command: >

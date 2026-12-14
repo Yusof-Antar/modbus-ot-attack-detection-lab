@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detection rules · OT Security Lab</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='%2322c55e' d='M12 2 4 6v6c0 5 3.4 8.5 8 10 4.6-1.5 8-5 8-10V6z'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+{% include '_nav.html' %}
+
+<main>
+  <section class="banner info2 s12">
+    <div class="state"><div class="icon">⛨</div>
+      <div><div class="title">Suricata detection rules</div>
+        <div class="desc">Edit <span class="mono">sensor/rules/local.rules</span> and reload it live. Then launch an attack on the
+          <a href="/attacker">Attacker</a> page and watch the <a href="/">Dashboard</a> to see what fires.</div></div></div>
+    <div class="stats">
+      <div class="stat"><div class="v" id="st-total">–</div><div class="l">Rules</div></div>
+      <div class="stat"><div class="v" id="st-on">–</div><div class="l">Enabled</div></div>
+    </div>
+  </section>
+
+  <section class="card s8">
+    <h2>Rule file <span class="hint">sensor/rules/local.rules</span></h2>
+    <div class="toolbar">
+      <button class="btn green" id="save">Save &amp; reload Suricata</button>
+      <button class="btn sm" id="revert">Revert</button>
+      <span class="msg" id="msg"></span>
+    </div>
+    <textarea class="editor mono" id="editor" spellcheck="false" wrap="off"></textarea>
+    <div class="suri-log" id="surilog" style="display:none"></div>
+  </section>
+
+  <section class="card s4">
+    <h2>Parsed rules <span class="hint">from the editor</span></h2>
+    <div class="rulelist" id="list"><div class="empty">Loading…</div></div>
+    <div class="policy"><b>How reload works</b><span>Saving writes the file and sends Suricata a reload signal (SIGUSR2). Existing alerts and flows are kept. A bad rule is rejected and the old ruleset stays active — check the log under the editor.</span></div>
+  </section>
+</main>
+<footer>Modbus/OT attack &amp; detection lab · Suricata 8 · 10 custom OT rules · for lab use only</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+setInterval(() => $("clock").textContent = new Date().toLocaleTimeString([], {hour12:false}), 1000);
+
+let original = "";
+const grab = re => s => { const m = s.match(re); return m ? m[1] : null; };
+const getSid = grab(/sid:\s*(\d+)/);
+const getMsg = grab(/msg:\s*"([^"]*)"/);
+const getPrio = grab(/priority:\s*(\d+)/);
+const sevLabel = (sid, prio) => sid === "1000010" ? ["CRITICAL","crit"] : prio === "1" ? ["HIGH","high"] : prio === "2" ? ["MEDIUM","med"] : prio ? ["LOW","low"] : ["", ""];
+
+function parse(text) {
+  const rules = [];
+  for (let raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line || !/sid:\s*\d+/.test(line)) continue;
+    const off = line.startsWith("#");
+    const body = off ? line.replace(/^#+\s*/, "") : line;
+    if (!/^alert\b/.test(body)) continue;
+    rules.push({sid:getSid(body), msg:getMsg(body) || "(no msg)", prio:getPrio(body), off});
+  }
+  return rules;
+}
+function renderList() {
+  const rules = parse($("editor").value);
+  const on = rules.filter(r => !r.off).length;
+  $("st-total").textContent = rules.length; $("st-on").textContent = on;
+  $("list").innerHTML = rules.map(r => {
+    const [lbl, cls] = sevLabel(r.sid, r.prio);
+    return `<div class="ruleitem ${r.off ? "off" : ""}">
+      <div class="msg2">${esc((r.msg || "").replace(/^OT /, ""))}</div>
+      <div class="meta">${lbl ? `<span class="badge sev-${cls}">${lbl}</span>` : ""}${r.off ? '<span class="sid">disabled</span>' : ""}<span class="sid">${esc(r.sid || "")}</span></div>
+    </div>`;
+  }).join("") || `<div class="empty">No rules found</div>`;
+}
+
+async function load() {
+  const d = await (await fetch("/api/rules")).json();
+  if (!d.ok) { $("msg").innerHTML = `<span class="note-bad">${esc(d.error)}</span>`; return; }
+  original = d.rules; $("editor").value = d.rules; renderList();
+}
+$("editor").addEventListener("input", renderList);
+$("revert").onclick = () => { $("editor").value = original; renderList(); $("msg").textContent = "reverted to the saved file"; };
+
+$("save").onclick = async () => {
+  $("save").disabled = true; $("msg").innerHTML = "saving…";
+  try {
+    const r = await fetch("/api/rules", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({rules:$("editor").value})});
+    const d = await r.json();
+    if (!d.ok) { $("msg").innerHTML = `<span class="note-bad">${esc(d.error)}</span>`; }
+    else {
+      original = $("editor").value;
+      $("msg").innerHTML = `<span class="${d.reloaded ? "note-ok" : "note-bad"}">${esc(d.message)}</span>`;
+      if (d.log) { $("surilog").style.display = "block"; $("surilog").textContent = d.log; }
+    }
+  } catch (e) { $("msg").innerHTML = `<span class="note-bad">${esc(e)}</span>`; }
+  $("save").disabled = false;
+};
+load();
+</script>
+</body>
+</html>

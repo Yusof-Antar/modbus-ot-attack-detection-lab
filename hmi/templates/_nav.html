@@ -1,0 +1,25 @@
+<header class="top">
+  <div class="brand">
+    <div class="logo"><svg width="20" height="20" viewBox="0 0 24 24"><path fill="#22d3ee" d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg></div>
+    <div><h1>Substation 01 · OT Security Lab</h1>
+      <div class="sub">
+        {% if page == 'dash' %}PLC <span class="mono">{{ plc }}</span> · Modbus TCP · lab, simulated data
+        {% elif page == 'attack' %}Red team · launch Modbus attacks from the attacker host (172.30.0.66)
+        {% else %}Blue team · Suricata detection rules · edit and live-reload{% endif %}
+      </div></div>
+  </div>
+  <nav class="nav">
+    <a href="/" class="{% if page == 'dash' %}on{% endif %}">Dashboard</a>
+    <a href="/attacker" class="{% if page == 'attack' %}on{% endif %}">Attacker</a>
+    <a href="/rules" class="{% if page == 'rules' %}on{% endif %}">Detection rules</a>
+  </nav>
+  <div class="chips">
+    {% if page == 'dash' %}
+      <span id="link" class="chip"><span class="dot"></span>PLC …</span>
+      <span class="chip info"><span class="dot"></span>Suricata IDS watching</span>
+    {% else %}
+      <a class="chip info" href="/"><span class="dot"></span>live dashboard</a>
+    {% endif %}
+    <span class="chip mono" id="clock">--:--:--</span>
+  </div>
+</header>

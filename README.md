@@ -6,10 +6,32 @@ A small electrical substation simulated in Docker. It shows three things:
 2. **Detect.** 10 Suricata rules caught **all 6 attacks**. In 2 minutes of normal operator traffic (**240 legitimate Modbus requests**) they raised **0 false alarms**.
 3. **Protect.** An allow-list firewall blocks every host except the operator screen (HMI). The HMI keeps working.
 
+And you can run the whole **attack → detect → tune** loop from a **browser control panel** — launch attacks, watch the plant and the IDS react, and edit the detection rules live, no terminal needed.
+
 > ⚠️ **Lab only.** Everything runs in Docker on one machine. All values are simulated. Never point these scripts at real equipment.
 
 ![Dashboard during the attack](docs/img/2_under_attack.png)
 *The plant during the attack. One Modbus write lowered the protection setpoint from 85 °C to 20 °C. The PLC's own safety logic then opened every breaker. Suricata flagged the attacker (172.30.0.66) on 9 different rules.*
+
+---
+
+## Drive the lab from your browser
+
+The HMI isn't only a dashboard — it's a three-page control panel served at `http://localhost:8080`, so the whole workflow happens in the browser:
+
+| Page | URL | What you do |
+|---|---|---|
+| **Dashboard** | `/` | Watch the live plant: an attack-status banner, value cards with trend sparklines, a **single-line diagram** of the feeders that turns red when a breaker trips, current/temperature charts, the PLC event log, the hosts talking to the PLC, an "alerts by rule" chart, and an alert feed with **severity + MITRE ATT&CK for ICS** technique. |
+| **Attacker** | `/attacker` | Launch any of the six attacks — or the full chain — with one click and watch the **real script output stream back live**. The scripts run in the attacker container, so they come from `172.30.0.66`, exactly like the command line. |
+| **Detection rules** | `/rules` | Edit `sensor/rules/local.rules` in the browser and hit **Save & reload**: the file is written and Suricata **live-reloads** its ruleset (SIGUSR2), so you can change a rule and re-test it in seconds. A parsed list shows each rule with its severity. |
+
+![Attacker page](docs/img/4_attacker_page.png)
+*Attacker page: launching the recon step; the real nmap output streams back live while the Dashboard and IDS react in another tab.*
+
+![Detection rules page](docs/img/5_rules_page.png)
+*Detection rules page: edit the Suricata rules on the left, see them parsed with severities on the right, save and live-reload with one click.*
+
+The control panel reaches the attacker and sensor containers through the **Docker socket** (mounted into the HMI in `docker-compose.yml`). Only the six predefined scripts can be launched — the UI never runs arbitrary commands. Lab use only.
 
 ---
 
@@ -21,14 +43,18 @@ Industrial controllers (PLCs) in power, water and factories often speak **Modbus
 
 ```
                  ot_net 172.30.0.0/24 (Docker bridge)
- ┌──────────────────────┐        ┌───────────────────────────────┐
- │ hmi  172.30.0.20     │ reads  │ plc  172.30.0.10 :502         │
- │ operator + dashboard ├───────►│ simulated substation          │
+ ┌──────────────────────┐ reads  ┌───────────────────────────────┐
+ │ hmi  172.30.0.20     ├───────►│ plc  172.30.0.10 :502         │
+ │ control panel + poll │        │ simulated substation          │
  │ http://localhost:8080│        │ (pymodbus server)             │
- └──────────────────────┘        │  └─ sensor: Suricata 8, shares│
- ┌──────────────────────┐ attacks│     the PLC's network, sees   │
- │ attacker 172.30.0.66 ├───────►│     every packet to the PLC   │
- │ nmap, pymodbus,      │        └───────────────────────────────┘
+ └───────┬──────────────┘        │  └─ sensor: Suricata 8, shares│
+         │ Docker API            │     the PLC's network, sees   │
+         │ (launch attacks,      │     every packet to the PLC   │
+         │  reload rules)        └───────────────────────────────┘
+         ▼                                ▲
+ ┌──────────────────────┐ attacks         │
+ │ attacker 172.30.0.66 ├─────────────────┘
+ │ nmap, pymodbus,      │
  │ tcpdump              │
  └──────────────────────┘
 ```
@@ -36,9 +62,9 @@ Industrial controllers (PLCs) in power, water and factories often speak **Modbus
 | Component | What it is |
 |---|---|
 | `plc/plc.py` | Simulated substation PLC: bus voltage, frequency, transformer temperature, 3 feeder breakers, and an over-temperature **trip setpoint** (85 °C). If the temperature ≥ setpoint, it opens all breakers. Every change goes to an event log. |
-| `hmi/app.py` | The operator screen. It polls the PLC read-only every second and serves the web dashboard: an attack-status banner, live values with trends, a single-line diagram of the breakers, charts, the PLC event log, hosts talking to the PLC, and an alert feed with severity and MITRE ATT&CK for ICS technique. It works on desktop and mobile. It is the **only** host allowed to talk to the PLC. |
-| `attacker/scripts/` | 6 attack scripts and `run_all.sh`, which runs them in order and saves one `.pcap` per attack. |
-| `sensor/rules/local.rules` | 10 Suricata detection rules. |
+| `hmi/` | The control panel (Flask + Chart.js): `app.py` plus `templates/` (dashboard, attacker, rules, shared nav) and `static/app.css`. It polls the PLC read-only every second — it is the **only** host allowed to talk to the PLC — serves the live dashboard, and exposes the Attacker and Detection-rules pages, which drive the attacker and sensor containers over the Docker API. Fluid, full-width layout; works on desktop and mobile. |
+| `attacker/scripts/` | 6 attack scripts and `run_all.sh`, which runs them in order and saves one `.pcap` per attack. The Attacker page launches these same scripts. |
+| `sensor/rules/local.rules` | 10 Suricata detection rules. The Detection-rules page edits this file and live-reloads Suricata. |
 | `tools/report.py` | Matches every alert to the attack that caused it and counts false positives in the baseline. |
 | `tools/harden.sh` | Mitigation: allow-list firewall on the PLC. |
 | `run_experiment.sh` | The whole experiment, repeatable: fresh lab → 2-min baseline → all attacks → report. |
@@ -156,23 +182,7 @@ sh run_experiment.sh                # full experiment: baseline + all attacks + 
 sh tools/harden.sh                  # apply the firewall (sh tools/harden.sh undo to remove)
 docker compose down
 ```
-Or drive the lab from the browser (no terminal needed) using the three pages below. Packet captures go to `captures/` (open them in Wireshark); Suricata logs go to `sensor/logs/` (`fast.log`, `eve.json`).
-
-### The control panel (three pages)
-
-The HMI serves a small control panel so you can run the whole attack/detect/tune loop from the browser:
-
-- **Dashboard** (`/`) — the live plant: status banner, value trends, single-line diagram, charts, the PLC event log, hosts talking to the PLC, and an alert feed with severity and MITRE ATT&CK for ICS technique.
-- **Attacker** (`/attacker`) — launch each of the six attacks (or the full chain) with one click and watch the real script output stream back. The attacks run in the attacker container, so they come from `172.30.0.66`, exactly like the command-line run.
-- **Detection rules** (`/rules`) — view and edit `sensor/rules/local.rules`, then **Save & reload**: the file is written and Suricata live-reloads its ruleset (SIGUSR2), so you can change a rule and re-test it in seconds.
-
-![Attacker page](docs/img/4_attacker_page.png)
-*The Attacker page launching the recon step; the real nmap output streams back live.*
-
-![Detection rules page](docs/img/5_rules_page.png)
-*The Detection rules page: edit the Suricata rules on the left, parsed rule list with severities on the right, one click to save and live-reload.*
-
-> The control panel reaches the attacker and sensor containers through the Docker socket (mounted into the HMI in `docker-compose.yml`). Only the six predefined attack scripts can be launched — the UI never runs arbitrary commands. This is for the local lab only.
+Then open **http://localhost:8080** and use the three pages — Dashboard, Attacker, Detection rules — described in [Drive the lab from your browser](#drive-the-lab-from-your-browser) above; you can run every attack and reload rules from there without the command line. Packet captures go to `captures/` (open them in Wireshark); Suricata logs go to `sensor/logs/` (`fast.log`, `eve.json`).
 
 ## What this project shows
 

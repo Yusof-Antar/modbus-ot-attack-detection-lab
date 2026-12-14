@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>Substation HMI & OT Security Dashboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root { --bg:#0f1419; --card:#182029; --line:#2a3542; --text:#e6edf3; --muted:#8b98a5;
+          --ok:#3fb950; --bad:#f85149; --warn:#d29922; --accent:#58a6ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; justify-content:space-between; align-items:center; padding:14px 22px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:18px; margin:0; }
+  header .meta { color:var(--muted); font-size:12px; }
+  .pill { display:inline-block; padding:2px 10px; border-radius:999px; font-weight:600; font-size:12px; }
+  .pill.ok { background:#12361f; color:var(--ok); } .pill.bad { background:#3d1418; color:var(--bad); }
+  main { padding:18px 22px; display:grid; gap:16px; grid-template-columns:repeat(12,1fr); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 10px; }
+  .span3 { grid-column:span 3; } .span4 { grid-column:span 4; } .span5 { grid-column:span 5; }
+  .span6 { grid-column:span 6; } .span7 { grid-column:span 7; } .span8 { grid-column:span 8; } .span12 { grid-column:span 12; }
+  .big { font-size:30px; font-weight:700; } .unit { color:var(--muted); font-size:14px; margin-left:4px; }
+  .breakers { display:flex; gap:10px; }
+  .breaker { flex:1; text-align:center; padding:12px 6px; border-radius:8px; font-weight:700; }
+  .breaker.on { background:#12361f; color:var(--ok); border:1px solid #1f6f3a; }
+  .breaker.off { background:#3d1418; color:var(--bad); border:1px solid #8e2a31; }
+  .breaker small { display:block; font-weight:400; color:var(--muted); }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th, td { text-align:left; padding:5px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; }
+  .lvl-error { color:var(--bad); } .lvl-warning { color:var(--warn); } .lvl-info { color:var(--muted); }
+  .count { font-size:34px; font-weight:800; color:var(--bad); }
+  .muted { color:var(--muted); } .mono { font-family:ui-monospace,Consolas,monospace; }
+  canvas { max-height:220px; }
+  @media (max-width:1100px) { .span3,.span4,.span5,.span6,.span7,.span8 { grid-column:span 12; } }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>⚡ Substation 01 — HMI &amp; OT Security Dashboard</h1>
+    <div class="meta">PLC <span class="mono">{{ plc }}</span> · Modbus TCP · lab environment (simulated data)</div>
+  </div>
+  <div><span id="link" class="pill">…</span> <span id="clock" class="meta mono"></span></div>
+</header>
+
+<main>
+  <section class="card span3"><h2>Bus voltage</h2><span class="big" id="v">–</span><span class="unit">V</span></section>
+  <section class="card span3"><h2>Frequency</h2><span class="big" id="f">–</span><span class="unit">Hz</span></section>
+  <section class="card span3"><h2>Transformer temp</h2><span class="big" id="t">–</span><span class="unit">°C</span></section>
+  <section class="card span3"><h2>Trip setpoint</h2><span class="big" id="sp">–</span><span class="unit">°C</span>
+    <div class="muted" id="spnote">normal: 85 °C</div></section>
+
+  <section class="card span5"><h2>Feeder breakers</h2><div class="breakers" id="breakers"></div>
+    <h2 style="margin-top:18px">Hosts talking to the PLC (seen by the IDS)</h2>
+    <table><thead><tr><th>Source IP</th><th>Role</th><th>Events</th></tr></thead><tbody id="clients"></tbody></table></section>
+  <section class="card span7"><h2>Feeder current (A) &amp; breakers closed</h2><canvas id="chartI"></canvas></section>
+
+  <section class="card span6"><h2>Temperature vs trip setpoint (°C)</h2><canvas id="chartT"></canvas></section>
+  <section class="card span6"><h2>PLC event log</h2>
+    <table><thead><tr><th style="width:90px">Time</th><th>Event</th></tr></thead><tbody id="events"></tbody></table></section>
+
+  <section class="card span3"><h2>IDS alerts (Suricata)</h2><div class="count" id="atotal">0</div>
+    <div class="muted">alerts since the lab started</div>
+    <h2 style="margin-top:14px">By source IP</h2><table><tbody id="bysrc"></tbody></table></section>
+  <section class="card span4"><h2>Alerts by rule</h2><canvas id="chartA"></canvas></section>
+  <section class="card span5"><h2>Latest alerts</h2>
+    <table><thead><tr><th style="width:80px">Time</th><th>Source</th><th>Rule</th></tr></thead><tbody id="alerts"></tbody></table></section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const hhmmss = ts => new Date(typeof ts === "number" ? ts * 1000 : ts).toLocaleTimeString([], {hour12:false});
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+Chart.defaults.color = "#8b98a5"; Chart.defaults.borderColor = "#2a3542";
+const line = (el, sets, extra={}) => new Chart(el, {type:"line", data:{labels:[], datasets:sets},
+  options:{animation:false, responsive:true, maintainAspectRatio:false, elements:{point:{radius:0}},
+           plugins:{legend:{labels:{boxWidth:10}}}, scales:{x:{ticks:{maxTicksLimit:8}}}, ...extra}});
+const chartI = line($("chartI"), [
+  {label:"Feeder 1", data:[], borderColor:"#58a6ff"}, {label:"Feeder 2", data:[], borderColor:"#a371f7"},
+  {label:"Feeder 3", data:[], borderColor:"#3fb950"},
+  {label:"Breakers closed", data:[], borderColor:"#f85149", yAxisID:"y2", stepped:true}],
+  {scales:{x:{ticks:{maxTicksLimit:8}}, y:{min:0}, y2:{position:"right", min:0, max:3, ticks:{stepSize:1}, grid:{display:false}}}});
+const chartT = line($("chartT"), [
+  {label:"Temperature", data:[], borderColor:"#d29922"},
+  {label:"Trip setpoint", data:[], borderColor:"#f85149", borderDash:[6,4], stepped:true}]);
+const chartA = new Chart($("chartA"), {type:"bar", data:{labels:[], datasets:[{data:[], backgroundColor:"#f85149"}]},
+  options:{indexAxis:"y", animation:false, plugins:{legend:{display:false}}, scales:{x:{beginAtZero:true}},
+           responsive:true, maintainAspectRatio:false}});
+
+async function tick() {
+  let d; try { d = await (await fetch("/api/state")).json(); } catch { return; }
+  const p = d.plant, v = p.values || {};
+  $("link").textContent = p.ok ? "PLC ONLINE" : "PLC NOT RESPONDING";
+  $("link").className = "pill " + (p.ok ? "ok" : "bad");
+  $("clock").textContent = new Date().toLocaleTimeString([], {hour12:false});
+  $("v").textContent = v.voltage ?? "–"; $("f").textContent = v.frequency?.toFixed(2) ?? "–";
+  $("t").textContent = v.temperature ?? "–"; $("sp").textContent = v.trip_setpoint ?? "–";
+  $("sp").style.color = v.trip_setpoint && v.trip_setpoint !== 85 ? "var(--bad)" : "";
+  $("spnote").textContent = v.trip_setpoint && v.trip_setpoint !== 85 ? "⚠ changed from 85 °C" : "normal: 85 °C";
+  $("breakers").innerHTML = (p.breakers || []).map((on, i) =>
+    `<div class="breaker ${on ? "on" : "off"}">B${i+1} ${on ? "CLOSED" : "OPEN"}<small>${(v.feeders||[])[i] ?? 0} A</small></div>`).join("");
+
+  const h = d.history, labels = h.map(x => hhmmss(x.ts));
+  chartI.data.labels = labels;
+  [0,1,2].forEach(i => chartI.data.datasets[i].data = h.map(x => x.feeders[i]));
+  chartI.data.datasets[3].data = h.map(x => x.breakers_on); chartI.update();
+  chartT.data.labels = labels;
+  chartT.data.datasets[0].data = h.map(x => x.temperature);
+  chartT.data.datasets[1].data = h.map(x => x.trip_setpoint); chartT.update();
+
+  $("events").innerHTML = d.events.slice(0, 12).map(e =>
+    `<tr><td class="mono">${hhmmss(e.ts)}</td><td class="lvl-${esc(e.level)}">${esc(e.msg)}</td></tr>`).join("")
+    || `<tr><td colspan=2 class="muted">no events yet</td></tr>`;
+
+  $("clients").innerHTML = d.clients.map(c =>
+    `<tr><td class="mono">${esc(c.ip)}</td><td>${c.allowed ? '<span class="pill ok">HMI · allowed</span>' : '<span class="pill bad">UNAUTHORIZED</span>'}</td><td>${c.events}</td></tr>`).join("")
+    || `<tr><td colspan=3 class="muted">no traffic seen yet</td></tr>`;
+  const a = d.alerts;
+  $("atotal").textContent = a.total;
+  $("bysrc").innerHTML = a.by_src.map(([ip, n]) => `<tr><td class="mono">${esc(ip)}</td><td>${n}</td></tr>`).join("")
+    || `<tr><td class="muted">none</td></tr>`;
+  chartA.data.labels = a.by_rule.map(([s]) => s.replace(/^OT /, "").slice(0, 38));
+  chartA.data.datasets[0].data = a.by_rule.map(([, n]) => n); chartA.update();
+  $("alerts").innerHTML = a.recent.slice(0, 10).map(x =>
+    `<tr><td class="mono">${hhmmss(x.ts)}</td><td class="mono">${esc(x.src)}</td><td>${esc(x.sig)}</td></tr>`).join("")
+    || `<tr><td colspan=3 class="muted">no alerts</td></tr>`;
+}
+tick(); setInterval(tick, 1000);
+</script>
+</body>
+</html>

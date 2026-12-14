@@ -1,14 +1,26 @@
-# YOUR detection rules go here (Week 3). Suricata loads only this file.
-# Alerts appear in sensor/logs/fast.log and sensor/logs/eve.json
-#
-# Rule shape:
-#   alert <proto> <src_ip> <src_port> -> <dst_ip> <dst_port> (msg:"..."; <options>; sid:<unique id>; rev:1;)
-#
-# Rules to write (one per attack):
-#   1. Any Modbus WRITE (function codes 5, 6, 15, 16) from an IP that is not the HMI (172.30.0.20)
-#      hint: look up the "modbus: function" keyword in the Suricata docs
-#   2. A port scan / connection to 502 from an unknown IP
-#   3. A flood: too many Modbus requests in a few seconds (hint: "threshold" / "detection_filter")
-#   4. Bonus: a write to the trip setpoint register (address 10)
-#
-# Use sids from 1000001 upward.
+# Detection rules for the Modbus lab. Network: HMI 172.30.0.20 is the ONLY allowed Modbus client.
+
+# Any write (FC 5, 6, 15, 16, 22, 23) from a host that is not the HMI
+alert modbus !172.30.0.20 any -> 172.30.0.10 502 (msg:"OT Modbus WRITE from unauthorized host"; modbus: access write; classtype:attempted-admin; sid:1000001; rev:1;)
+
+# Write to the protection trip setpoint (holding register 10) from anyone: this setting should never change remotely
+alert modbus any any -> 172.30.0.10 502 (msg:"OT write to protection trip setpoint (HR 10)"; modbus: access write holding, address 10; classtype:attempted-admin; priority:1; sid:1000002; rev:1;)
+
+# Breaker control: write to coils 0-2 (FC 5 single coil, FC 15 multiple coils)
+alert modbus !172.30.0.20 any -> 172.30.0.10 502 (msg:"OT breaker command (coil write) from unauthorized host"; modbus: access write coils; classtype:attempted-admin; priority:1; sid:1000003; rev:1;)
+
+# Reads from a host that is not the HMI (data theft / recon), max one alert per source per minute
+alert modbus !172.30.0.20 any -> 172.30.0.10 502 (msg:"OT Modbus READ from non-HMI host"; modbus: access read; threshold: type limit, track by_src, count 1, seconds 60; classtype:attempted-recon; sid:1000004; rev:1;)
+
+# Device identification / diagnostics used by scanners (FC 17 report server ID, FC 43 read device identification)
+alert modbus any any -> 172.30.0.10 502 (msg:"OT Modbus device fingerprinting (FC 17)"; modbus: function 17; classtype:attempted-recon; sid:1000005; rev:1;)
+alert modbus any any -> 172.30.0.10 502 (msg:"OT Modbus device fingerprinting (FC 43)"; modbus: function 43; classtype:attempted-recon; sid:1000006; rev:1;)
+
+# New TCP connection to the PLC from an unknown host (scan or rogue client), once per source per minute
+alert tcp !172.30.0.20 any -> 172.30.0.10 502 (msg:"OT connection to PLC port 502 from unknown host"; flags:S; threshold: type limit, track by_src, count 1, seconds 60; classtype:attempted-recon; sid:1000007; rev:1;)
+
+# Port scan: many SYNs to different ports of the PLC
+alert tcp any any -> 172.30.0.10 any (msg:"OT port scan against PLC"; flags:S; threshold: type threshold, track by_src, count 20, seconds 10; classtype:attempted-recon; sid:1000008; rev:1;)
+
+# Flood: more than 100 Modbus requests in 5 s from one source (the HMI sends about 2 per second)
+alert tcp any any -> 172.30.0.10 502 (msg:"OT Modbus request flood"; flow:to_server,established; dsize:>0; detection_filter: track by_src, count 100, seconds 5; threshold: type limit, track by_src, count 1, seconds 30; classtype:attempted-dos; sid:1000009; rev:1;)

@@ -1,21 +1,26 @@
 # Lab network: everything runs only on your laptop.
 #   plc       172.30.0.10  fake substation PLC (Modbus TCP 502)
-#   hmi       172.30.0.20  operator screen, the only allowed client
+#   hmi       172.30.0.20  operator screen + dashboard (:8080), the only allowed client
 #   attacker  172.30.0.66  you, with nmap + pymodbus
 #   sensor    shares the PLC's network, so it sees all PLC traffic
 services:
   plc:
     build: { context: ., dockerfile: plc/Dockerfile }
+    environment: { EVENT_LOG: /logs/plc_events.jsonl }
+    volumes: ["./logs:/logs"]
     networks: { ot_net: { ipv4_address: 172.30.0.10 } }
 
   hmi:
     build: { context: ., dockerfile: hmi/Dockerfile }
-    environment: { PLC_HOST: 172.30.0.10 }
+    environment: { PLC_HOST: 172.30.0.10, EVENT_LOG: /logs/plc_events.jsonl, EVE_LOG: /suricata/eve.json }
+    volumes: ["./logs:/logs:ro", "./sensor/logs:/suricata:ro"]
+    ports: ["127.0.0.1:8080:8080"]   # dashboard: http://localhost:8080
     depends_on: [plc]
     networks: { ot_net: { ipv4_address: 172.30.0.20 } }
 
   attacker:
     build: { context: ., dockerfile: attacker/Dockerfile }
+    environment: { PAUSE: "8" }
     volumes: ["./attacker/scripts:/attack/scripts", "./captures:/captures"]
     cap_add: [NET_ADMIN, NET_RAW]
     networks: { ot_net: { ipv4_address: 172.30.0.66 } }

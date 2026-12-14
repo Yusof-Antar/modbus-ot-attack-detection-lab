@@ -19,9 +19,11 @@ all breakers. Lowering the setpoint over the network therefore trips the
 whole substation, which is one of the attacks in this lab.
 """
 import asyncio
+import json
 import logging
 import os
 import random
+import time
 
 from pymodbus.datastore import (
     ModbusSequentialDataBlock,
@@ -33,6 +35,7 @@ from pymodbus.server import StartAsyncTcpServer
 HOST = os.getenv("PLC_HOST", "0.0.0.0")
 PORT = int(os.getenv("PLC_PORT", "502"))
 TICK = 1.0  # seconds between process updates
+EVENT_LOG = os.getenv("EVENT_LOG", "")  # JSON lines file read by the dashboard
 
 logging.basicConfig(format="%(asctime)s PLC %(message)s", level=logging.INFO)
 log = logging.getLogger("plc")
@@ -42,6 +45,15 @@ HR_VOLT, HR_FREQ, HR_TEMP = 0, 1, 2
 HR_FEEDERS = (3, 4, 5)
 HR_TRIP_SETPOINT = 10
 N_BREAKERS = 3
+
+
+def event(level: str, msg: str, **data) -> None:
+    """Log to the console and, if configured, to the shared event file."""
+    getattr(log, level)(msg)
+    if EVENT_LOG:
+        rec = {"ts": time.time(), "level": level, "msg": msg, **data}
+        with open(EVENT_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
 
 
 def build_context() -> ModbusServerContext:
@@ -57,6 +69,10 @@ def build_context() -> ModbusServerContext:
     return ModbusServerContext(slaves=device, single=True)
 
 
+def fmt(b) -> str:
+    return " ".join("ON" if x else "OFF" for x in b)
+
+
 async def process(ctx: ModbusServerContext) -> None:
     """Simulate the substation and log every change of a setting."""
     dev = ctx[0]
@@ -67,13 +83,13 @@ async def process(ctx: ModbusServerContext) -> None:
         setpoint = dev.getValues(3, HR_TRIP_SETPOINT, 1)[0]
 
         if breakers != last_breakers:
-            log.warning("BREAKERS CHANGED %s -> %s", last_breakers, breakers)
+            event("warning", f"BREAKERS CHANGED {fmt(last_breakers)} -> {fmt(breakers)}")
         if setpoint != last_setpoint:
-            log.warning("TRIP SETPOINT CHANGED %s -> %s C", last_setpoint, setpoint)
+            event("warning", f"TRIP SETPOINT CHANGED {last_setpoint} -> {setpoint} C")
 
         temp = 55 + random.randint(-2, 3)
         if temp >= setpoint and any(breakers):
-            log.error("TEMP %s C >= SETPOINT %s C -> PROTECTION TRIP, opening all breakers", temp, setpoint)
+            event("error", f"TEMP {temp} C >= SETPOINT {setpoint} C -> PROTECTION TRIP, all breakers opened")
             breakers = [False] * N_BREAKERS
             dev.setValues(1, 0, breakers)
 
@@ -88,7 +104,7 @@ async def process(ctx: ModbusServerContext) -> None:
 async def main() -> None:
     ctx = build_context()
     asyncio.create_task(process(ctx))
-    log.info("listening on %s:%s", HOST, PORT)
+    event("info", f"PLC started, listening on {HOST}:{PORT}")
     await StartAsyncTcpServer(context=ctx, address=(HOST, PORT))
 
 

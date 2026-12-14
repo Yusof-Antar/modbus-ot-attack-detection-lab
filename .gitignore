@@ -8,3 +8,4 @@ captures/phase
 *.log
 !captures/attack_run.log
 .env
+PLAN.md

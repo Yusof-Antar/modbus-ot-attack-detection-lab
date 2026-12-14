@@ -4,7 +4,7 @@ Chain INPUT (policy ACCEPT 2817 packets, 4028K bytes)
     0     0 ACCEPT     6    --  *      *       172.30.0.20          0.0.0.0/0            tcp dpt:502
     0     0 DROP       6    --  *      *       0.0.0.0/0            0.0.0.0/0            tcp dpt:502
 
-$ docker compose exec attacker python 2_read_all.py
+$ docker compose exec attacker python scripts/2_read_all.py
 Connection to (172.30.0.10, 502) failed: timed out
 cannot reach PLC at 172.30.0.10:502
 

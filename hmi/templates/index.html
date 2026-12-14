@@ -55,7 +55,7 @@
 
   <section class="card span5"><h2>Feeder breakers</h2><div class="breakers" id="breakers"></div>
     <h2 style="margin-top:18px">Hosts talking to the PLC (seen by the IDS)</h2>
-    <table><thead><tr><th>Source IP</th><th>Role</th><th>Events</th></tr></thead><tbody id="clients"></tbody></table></section>
+    <table><thead><tr><th>Source IP</th><th>Role</th><th>IDS events</th></tr></thead><tbody id="clients"></tbody></table></section>
   <section class="card span7"><h2>Feeder current (A) &amp; breakers closed</h2><canvas id="chartI"></canvas></section>
 
   <section class="card span6"><h2>Temperature vs trip setpoint (°C)</h2><canvas id="chartT"></canvas></section>
@@ -65,7 +65,7 @@
   <section class="card span3"><h2>IDS alerts (Suricata)</h2><div class="count" id="atotal">0</div>
     <div class="muted">alerts since the lab started</div>
     <h2 style="margin-top:14px">By source IP</h2><table><tbody id="bysrc"></tbody></table></section>
-  <section class="card span9"><h2>Alerts by rule</h2><canvas id="chartA"></canvas></section>
+  <section class="card span9"><h2>Alerts by rule</h2><div id="noalerts" class="muted" style="display:none">no alerts yet: only the HMI is talking to the PLC</div><canvas id="chartA"></canvas></section>
   <section class="card span12"><h2>Latest alerts</h2>
     <table><thead><tr><th style="width:90px">Time</th><th style="width:130px">Source</th><th>Rule</th><th style="width:60px">SID</th></tr></thead><tbody id="alerts"></tbody></table></section>
 </main>
@@ -85,9 +85,10 @@ const chartI = line($("chartI"), [
   {scales:{x:{ticks:{maxTicksLimit:8}}, y:{min:0}, y2:{position:"right", min:0, max:3, ticks:{stepSize:1}, grid:{display:false}}}});
 const chartT = line($("chartT"), [
   {label:"Temperature", data:[], borderColor:"#d29922"},
-  {label:"Trip setpoint", data:[], borderColor:"#f85149", borderDash:[6,4], stepped:true}]);
+  {label:"Trip setpoint", data:[], borderColor:"#f85149", borderDash:[6,4], stepped:true}],
+  {scales:{x:{ticks:{maxTicksLimit:8}}, y:{min:0, max:100}}});
 const chartA = new Chart($("chartA"), {type:"bar", data:{labels:[], datasets:[{data:[], backgroundColor:"#f85149"}]},
-  options:{indexAxis:"y", animation:false, plugins:{legend:{display:false}}, scales:{x:{beginAtZero:true}},
+  options:{indexAxis:"y", animation:false, plugins:{legend:{display:false}}, scales:{x:{beginAtZero:true, suggestedMax:5, ticks:{precision:0, stepSize:1}}},
            responsive:true, maintainAspectRatio:false}});
 
 async function tick() {
@@ -124,6 +125,8 @@ async function tick() {
     || `<tr><td class="muted">none</td></tr>`;
   chartA.data.labels = a.by_rule.map(([s]) => s.replace(/^OT /, ""));
   chartA.data.datasets[0].data = a.by_rule.map(([, n]) => n); chartA.update();
+  $("noalerts").style.display = a.by_rule.length ? "none" : "block";
+  $("chartA").style.display = a.by_rule.length ? "block" : "none";
   $("alerts").innerHTML = a.recent.slice(0, 12).map(x =>
     `<tr><td class="mono">${hhmmss(x.ts)}</td><td class="mono">${esc(x.src)}</td><td>${esc(x.sig)}</td><td class="mono muted">${esc(x.sid)}</td></tr>`).join("")
     || `<tr><td colspan=4 class="muted">no alerts</td></tr>`;

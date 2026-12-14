@@ -3,7 +3,7 @@
 A small electrical substation simulated in Docker. It shows three things:
 
 1. **Attack.** An attacker on the network can read the plant and shut it down. Modbus TCP has no login and no encryption.
-2. **Detect.** 10 Suricata rules caught **all 6 attacks**. In 2 minutes of normal operator traffic (**241 legitimate Modbus requests**) they raised **0 false alarms**.
+2. **Detect.** 10 Suricata rules caught **all 6 attacks**. In 2 minutes of normal operator traffic (**240 legitimate Modbus requests**) they raised **0 false alarms**.
 3. **Protect.** An allow-list firewall blocks every host except the operator screen (HMI). The HMI keeps working.
 
 > ⚠️ **Lab only.** Everything runs in Docker on one machine. All values are simulated. Never point these scripts at real equipment.
@@ -60,7 +60,7 @@ Industrial controllers (PLCs) in power, water and factories often speak **Modbus
 
 ![Normal operation](docs/img/1_normal.png)
 
-For 2 minutes the HMI was the only client. Suricata logged **241 Modbus transactions** from 172.30.0.20 and raised **0 alerts**.
+For 2 minutes the HMI was the only client. Suricata logged **240 Modbus transactions** from 172.30.0.20 and raised **0 alerts**.
 
 ## The attacks
 
@@ -69,8 +69,8 @@ For 2 minutes the HMI was the only client. Suricata logged **241 Modbus transact
 | 1 | **Recon**: `nmap` host discovery, 100-port scan, `modbus-discover` | Found the PLC on 502/tcp. The device-identification request (FC 17) revealed the software: `Slave ID data: Pymodbus`. |
 | 2 | **Read everything** (FC 1, FC 3) | Read voltage, temperature, currents, the trip setpoint and the breaker states. No login was needed. |
 | 3 | **Open breaker 2** (FC 5, coil 1) | Feeder 2 lost power. The HMI showed `B2 OPEN, 0 A`. |
-| 4 | **Lower the trip setpoint** (FC 6, register 10: 85 → 20) | The PLC logged `TEMP 58 C >= SETPOINT 20 C -> PROTECTION TRIP, all breakers opened`. **The whole substation went dark with one packet.** |
-| 5 | **Request flood**: 8 connections, 10 s | 32,686 requests (≈3,300/s). |
+| 4 | **Lower the trip setpoint** (FC 6, register 10: 85 → 20) | The PLC logged `TEMP 54 C >= SETPOINT 20 C -> PROTECTION TRIP, all breakers opened`. **The whole substation went dark with one packet.** |
+| 5 | **Request flood**: 8 connections, 10 s | 41,739 requests (≈4,200/s). |
 | 6 | **Restore** (FC 6 + FC 15) | Put the setpoint back to 85 and closed all breakers. It is still an unauthorized write, so it must alert too. |
 
 Packet evidence for attack 4, from `captures/4_lower_setpoint.pcap` (tshark):
@@ -93,7 +93,7 @@ These come from `tools/report.py` on the final run; see [docs/results.md](docs/r
 | 4 Lower setpoint | ✅ | write from unauthorized host: 1 · write to trip setpoint: 1 · **CRITICAL setpoint below operating temperature: 1** |
 | 5 Flood | ✅ | request flood: 2 · connection from unknown host: 1 |
 | 6 Restore | ✅ | write from unauthorized host: 2 · write to trip setpoint: 1 · breaker command: 1 |
-| **Baseline (normal HMI traffic, 2 min)** | — | **0 alerts / 241 transactions** |
+| **Baseline (normal HMI traffic, 2 min)** | — | **0 alerts / 240 transactions** |
 
 ![After all attacks](docs/img/3_after_all_attacks.png)
 *After the restore step: the plant is back to normal, and the IDS keeps the full history of 24 alerts, all from 172.30.0.66.*
@@ -126,7 +126,7 @@ $ sh tools/harden.sh
     0     0 ACCEPT  tcp   172.30.0.20   0.0.0.0/0     tcp dpt:502
     0     0 DROP    tcp   0.0.0.0/0     0.0.0.0/0     tcp dpt:502
 
-$ docker compose exec attacker python 2_read_all.py
+$ docker compose exec attacker python scripts/2_read_all.py
 Connection to (172.30.0.10, 502) failed: timed out
 
 $ docker compose logs hmi   # the HMI keeps working
@@ -143,7 +143,7 @@ Other mitigations a real site would add:
 ## Limitations (being honest)
 
 - The PLC is a Python simulation (pymodbus), not real hardware. Timing and responses differ from a real PLC.
-- Suricata raised `value_mismatch` **anomaly** events (215 of them) on the simulator's normal responses. It is a protocol-parser quirk of pymodbus, not an alert; none of my rules match on it. With a real PLC I would check this before building any rule on parser anomalies.
+- Suricata raised `value_mismatch` **anomaly** events (266 in the final run) on the simulator's normal responses. It is a protocol-parser quirk of pymodbus, not an alert; none of my rules match on it. With a real PLC I would check this before building any rule on parser anomalies.
 - The rules trust the HMI's IP address. An attacker who takes over the HMI, or spoofs its IP on a flat network, would not trigger the "unauthorized host" rules. The setpoint rules (1000002/1000010) still fire, because they don't depend on the source.
 - One run, one machine, one attacker. The numbers show the rules work. They are not a benchmark.
 
